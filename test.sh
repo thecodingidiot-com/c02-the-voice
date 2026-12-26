@@ -259,6 +259,25 @@ static void test_mixed(void)
     TEST("mixed s+x",    "%s=0x%x",   "val", 255u);
 }
 
+/* ── flags that interact ── */
+
+static void test_flags(void)
+{
+    TEST("%-05d",                 "%-05d",  7);
+    TEST("%*d",                   "%*d",    6, 7);
+    TEST("%*d negative width",    "%*d",    -6, 7);
+    TEST("%.*s",                  "%.*s",   3, "hello");
+    TEST("%.*s negative",         "%.*s",   -1, "hello");
+    TEST("%d width+precision",    "%8.3d",  -7);
+    TEST("%i width+precision",    "%8.3i",  7);
+    TEST("%u width+precision",    "%8.3u",  7u);
+    TEST("%x width+precision",    "%#8.3x", 255u);
+    TEST("%X width+precision",    "%8.3X",  255u);
+    TEST("%d precision beats 0",  "%08.3d", 7);
+    TEST("%d %.0d of zero",       "%.0d",   0);
+    TEST("%x %5.0x of zero",      "%5.0x",  0u);
+}
+
 /* ── main ── */
 
 int main(void)
@@ -273,6 +292,7 @@ int main(void)
     test_percent_p();
     test_percent_pct();
     test_mixed();
+    test_flags();
 
     printf("\n%d / %d checks passed\n", g_pass, g_pass + g_fail);
     return (g_fail > 0 ? 1 : 0);
@@ -288,7 +308,7 @@ check_make() {
     make re > "$WORK_DIR/make.log" 2>&1
     if [[ $? -ne 0 ]]; then
         fail "make re"
-        echo "         (see $WORK_DIR/make.log)"
+        tail -n 20 "$WORK_DIR/make.log"
         return 1
     fi
     if grep -qi 'warning' "$WORK_DIR/make.log"; then
@@ -346,9 +366,13 @@ check_correctness() {
 check_valgrind() {
     echo
     echo "  check 4/5 — valgrind"
-    valgrind --error-exitcode=1 --leak-check=full --quiet \
+    # the runner exits 1 when a check fails: that is check 3's business.
+    # valgrind's own errors get their own status.
+    valgrind --error-exitcode=42 --leak-check=full --quiet \
         ./_runner > "$WORK_DIR/vg.out" 2> "$WORK_DIR/vg.log"
-    if [[ $? -ne 0 ]]; then
+    # 1 is also valgrind's status when it cannot start: ask for the runner's
+    # last line too
+    if [[ $? -gt 1 ]] || ! grep -q 'checks passed' "$WORK_DIR/vg.out"; then
         fail "valgrind"
         cat "$WORK_DIR/vg.log"
         return 1
@@ -360,6 +384,8 @@ check_valgrind() {
 check_sanitisers() {
     local san_flags="-fsanitize=address,undefined"
     local ec
+    # as above: status 1 is a failed check, a sanitiser's own errors are not
+    local -x ASAN_OPTIONS="exitcode=42" LSAN_OPTIONS="exitcode=42"
 
     echo
     echo "  check 5/5 — sanitisers"
@@ -392,7 +418,8 @@ check_sanitisers() {
         ec=$?
     fi
 
-    if [[ $ec -ne 0 ]]; then
+    if [[ $ec -gt 1 ]] || grep -q 'runtime error:' "$WORK_DIR/san_run.log" \
+        || ! grep -q 'checks passed' "$WORK_DIR/san_run.out"; then
         fail "sanitisers ($san_flags)"
         cat "$WORK_DIR/san_run.log"
         return 1
